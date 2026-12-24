@@ -9,6 +9,8 @@ Suporta:
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any
 
 from assistencia import (
@@ -24,6 +26,7 @@ from garantia_troca import (
     processar_troca_devolucao,
 )
 from guardrails import avaliar_guardrails
+from infra_aws import log_evento
 from respostas import (
     formatar_aviso_reparo_caseiro,
     formatar_resposta_assistencia,
@@ -157,7 +160,70 @@ def _enriquecer_slots_por_transcript(intent_name: str, slots: dict[str, Any], tr
 
 
 def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
-    """Entrypoint principal da AWS Lambda para o Amazon Lex V2."""
+    """Entrypoint principal da AWS Lambda para o Amazon Lex V2.
+
+    Envolve o processamento com:
+    - log estruturado (JSON) por turno, sem PII, correlacionado pelo `aws_request_id`;
+    - *fail-safe*: qualquer exceção não tratada vira transbordo para o agente humano N1 em vez
+      de derrubar o bot (o Contact Flow ainda possui a porta *Error* como segunda linha de defesa).
+    """
+    inicio = time.perf_counter()
+    request_id = getattr(context, "aws_request_id", None)
+    intent_name = ((event.get("sessionState") or {}).get("intent") or {}).get("name", "FallbackIntent")
+    try:
+        resposta = _processar_evento(event)
+    except Exception as exc:  # noqa: BLE001 - fronteira do sistema: nunca propagar para o Lex
+        log_evento(
+            "turno_erro",
+            nivel=logging.ERROR,
+            request_id=request_id,
+            intent=intent_name,
+            erro=type(exc).__name__,
+            latencia_ms=round((time.perf_counter() - inicio) * 1000, 2),
+        )
+        return _resposta_falha_segura(event, intent_name)
+
+    estado = resposta["sessionState"]
+    attrs = estado.get("sessionAttributes", {})
+    log_evento(
+        "turno_processado",
+        request_id=request_id,
+        intent=intent_name,
+        invocation_source=event.get("invocationSource"),
+        dialog_action=estado["dialogAction"]["type"],
+        slot_to_elicit=estado["dialogAction"].get("slotToElicit"),
+        jornada=attrs.get("pv_jornada"),
+        canal=attrs.get("pv_canal"),
+        transbordo=attrs.get("pv_transbordo"),
+        motivo_transbordo=attrs.get("pv_motivo_transbordo"),
+        risco_seguranca=attrs.get("pv_risco_seguranca"),
+        latencia_ms=round((time.perf_counter() - inicio) * 1000, 2),
+    )
+    return resposta
+
+
+def _resposta_falha_segura(event: dict[str, Any], intent_name: str) -> dict[str, Any]:
+    """Resposta de contingência: preserva atributos recebidos e sinaliza transbordo N1."""
+    session_state = event.get("sessionState") or {}
+    attrs: dict[str, str] = dict(session_state.get("sessionAttributes") or {})
+    attrs["pv_transbordo"] = "TRUE"
+    attrs["pv_motivo_transbordo"] = "ERRO_INTERNO_FULFILLMENT"
+    attrs["pv_resumo"] = _montar_resumo_agente(attrs)
+    return _resposta_lex(
+        intent_name=intent_name,
+        slots={},
+        session_attributes=attrs,
+        mensagem=(
+            "Tive uma instabilidade momentânea ao consultar seus dados. Para não fazer você esperar, "
+            "estou transferindo o atendimento para um especialista da EletroLar com o histórico preservado."
+        ),
+        dialog_action_type="Close",
+        fulfillment_state="Failed",
+    )
+
+
+def _processar_evento(event: dict[str, Any]) -> dict[str, Any]:
+    """Roteia o evento do Lex V2 para guardrails, jornadas e transbordo."""
     session_state = event.get("sessionState") or {}
     session_attrs: dict[str, str] = dict(session_state.get("sessionAttributes") or {})
     intent = session_state.get("intent") or {}

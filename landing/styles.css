@@ -1612,8 +1612,9 @@ button[id*="amazon-connect-close"] svg {
   position: fixed;
   bottom: 1.25rem;
   right: 1.25rem;
-  width: 420px;
+  width: 460px;
   max-width: calc(100vw - 1.5rem);
+  max-height: calc(100vh - 2.5rem);
   background-color: var(--bg-surface);
   color: var(--text-main);
   border: 1.5px solid var(--border-strong);
@@ -1661,6 +1662,64 @@ button[id*="amazon-connect-close"] svg {
   background-color: #38bdf8;
 }
 
+.cd-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.cd-reset {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  padding: 0.35rem 0.65rem;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cd-reset:hover,
+.cd-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.sim-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.5rem;
+  padding: 0.14rem 0.55rem;
+  border-radius: 999px;
+  background-color: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.sim-banner {
+  margin: 0;
+  padding: 0.45rem 0.85rem;
+  background-color: var(--accent-pill-bg);
+  color: var(--accent-pill-text);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.sim-banner.is-offline {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+html[data-theme="dark"] .sim-banner.is-offline {
+  background-color: #451a03;
+  color: #fde68a;
+}
+
 .cd-close {
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
@@ -1676,7 +1735,7 @@ button[id*="amazon-connect-close"] svg {
 
 .chat-drawer-messages {
   padding: 1rem;
-  height: 310px;
+  height: 290px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1688,8 +1747,11 @@ button[id*="amazon-connect-close"] svg {
 .chat-msg {
   padding: 0.75rem 0.95rem;
   border-radius: 13px;
-  font-size: 0.9rem;
-  max-width: 88%;
+  font-size: 0.88rem;
+  line-height: 1.48;
+  max-width: 90%;
+  white-space: pre-line;
+  word-break: break-word;
 }
 
 .chat-bubble.bot,
@@ -1700,6 +1762,20 @@ button[id*="amazon-connect-close"] svg {
   align-self: flex-start;
 }
 
+.chat-msg.system {
+  background-color: var(--bg-warm);
+  color: var(--accent-pill-text);
+  border: 1px dashed var(--accent-primary);
+  align-self: stretch;
+  max-width: 100%;
+  font-size: 0.82rem;
+}
+
+.chat-msg.typing {
+  font-style: italic;
+  color: var(--text-muted);
+}
+
 .chat-bubble.user,
 .chat-msg.user {
   background-color: var(--accent-primary);
@@ -1707,9 +1783,106 @@ button[id*="amazon-connect-close"] svg {
   align-self: flex-end;
 }
 
-html[data-theme="dark"] .chat-bubble.user {
+html[data-theme="dark"] .chat-bubble.user,
+html[data-theme="dark"] .chat-msg.user {
   color: #062019;
   font-weight: 600;
+}
+
+.agent-panel {
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--bg-tinted);
+  font-size: 0.78rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.agent-panel > summary {
+  padding: 0.5rem 0.85rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  color: var(--text-main);
+  list-style: none;
+}
+
+.agent-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.7rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  background-color: var(--accent-pill-bg);
+  color: var(--accent-pill-text);
+}
+
+.agent-badge.is-transfer {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+html[data-theme="dark"] .agent-badge.is-transfer {
+  background-color: #451a03;
+  color: #fde68a;
+}
+
+.agent-hint {
+  margin: 0 0.85rem 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.73rem;
+  line-height: 1.35;
+}
+
+.agent-attrs {
+  margin: 0 0.85rem 0.6rem;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25rem 0.6rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.71rem;
+}
+
+.agent-attrs dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.agent-attrs dd {
+  margin: 0;
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+.lex-debug {
+  margin: 0 0.85rem 0.65rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background-color: var(--bg-surface);
+}
+
+.lex-debug summary {
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.72rem;
+  color: var(--text-body);
+}
+
+.lex-debug pre {
+  margin: 0;
+  padding: 0.55rem 0.65rem;
+  border-top: 1px solid var(--border-subtle);
+  max-height: 130px;
+  overflow: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem;
+  line-height: 1.35;
+  color: var(--text-body);
 }
 
 .chat-drawer-suggestions {

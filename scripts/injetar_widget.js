@@ -82,6 +82,12 @@ function gerarLoaderFinOps(snippet, limite) {
 }
 
 function executar() {
+  const simMode = (process.env.SIMULATION_MODE || '').trim().toLowerCase();
+  if (simMode === 'true' || simMode === '1') {
+    console.log('[SIMULACAO] SIMULATION_MODE=true — mantendo portal no Modo Simulação (sem widget AWS).');
+    return;
+  }
+
   const snippet = obterSnippet();
   if (!snippet) {
     console.log('[INFO] Nenhum snippet encontrado em CONNECT_WIDGET_SNIPPET3 nem em landing/widget-snippet.local.html.');

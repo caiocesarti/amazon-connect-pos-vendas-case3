@@ -11,6 +11,7 @@ Atende ao Cenário 2 do PDF do Case 3:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import unicodedata
@@ -18,7 +19,30 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-CAMINHO_DATASET_PADRAO = Path(__file__).resolve().parent.parent.parent / "data" / "pos_venda_varejo.json"
+from infra_aws import log_evento, resolver_tabela
+
+_NOME_DATASET = "pos_venda_varejo.json"
+
+
+def _resolver_caminho_dataset() -> Path:
+    """Localiza o dataset de fallback tanto no pacote da Lambda quanto no repositório.
+
+    Ordem: variável `PV_DATASET_PATH` -> `<pacote>/data/` (layout do zip gerado por
+    `scripts/empacotar_lambda.py`) -> `<repo>/data/` (testes, simulador e laboratório local).
+    """
+    base = Path(__file__).resolve().parent
+    candidatos = [
+        Path(os.environ["PV_DATASET_PATH"]) if os.environ.get("PV_DATASET_PATH") else None,
+        base / "data" / _NOME_DATASET,
+        base.parent.parent / "data" / _NOME_DATASET,
+    ]
+    for candidato in candidatos:
+        if candidato is not None and candidato.is_file():
+            return candidato
+    return base.parent.parent / "data" / _NOME_DATASET
+
+
+CAMINHO_DATASET_PADRAO = _resolver_caminho_dataset()
 
 _MAPA_SINONIMOS_CIDADE: dict[str, str] = {
     "sp": "sao paulo",
@@ -108,26 +132,23 @@ def carregar_dataset_local(caminho: str | None = None) -> dict[str, Any]:
 
 def _obter_assistencias(tabela_dynamodb: Any | None = None) -> list[dict[str, Any]]:
     """Obtém a lista de assistências técnicas via DynamoDB (se configurado) ou fallback JSON."""
-    usar_dynamo = os.environ.get("USE_DYNAMODB", "false").lower() == "true"
-    if tabela_dynamodb is not None or usar_dynamo:
+    tabela = resolver_tabela(tabela_dynamodb)
+    if tabela is not None:
         try:
-            if tabela_dynamodb is None:
-                import boto3
-
-                nome_tabela = os.environ.get("DYNAMODB_TABLE", "PV-AssistenciasGarantia")
-                regiao = os.environ.get("AWS_REGION", "us-west-2")
-                recurso = boto3.resource("dynamodb", region_name=regiao)
-                tabela_dynamodb = recurso.Table(nome_tabela)
-
             from boto3.dynamodb.conditions import Key
 
-            resp = tabela_dynamodb.query(KeyConditionExpression=Key("pk").eq("ASSISTENCIA"))
+            resp = tabela.query(KeyConditionExpression=Key("pk").eq("ASSISTENCIA"))
             itens = resp.get("Items", [])
             if itens:
                 return list(itens)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - degradação graciosa intencional
             # Fallback resiliente para o dataset embarcado caso a tabela não esteja acessível
-            pass
+            log_evento(
+                "dynamodb_fallback_json",
+                nivel=logging.WARNING,
+                operacao="query_assistencias",
+                erro=type(exc).__name__,
+            )
 
     dados = carregar_dataset_local()
     return list(dados.get("assistencias_tecnicas", []))

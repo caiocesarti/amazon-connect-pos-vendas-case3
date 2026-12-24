@@ -108,6 +108,10 @@ def reverter_injecao() -> int:
 
 
 def injetar(limite: int = MAX_MENSAGENS_PADRAO) -> int:
+    if os.environ.get("SIMULATION_MODE", "").strip().lower() in {"true", "1"}:
+        print("[SIMULACAO] SIMULATION_MODE=true — mantendo portal no Modo Simulação (sem widget AWS).")
+        return 0
+
     snippet = obter_snippet()
     if not snippet:
         print("[INFO] Nenhum snippet encontrado em CONNECT_WIDGET_SNIPPET ou landing/widget-snippet.local.html.")

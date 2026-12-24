@@ -1,0 +1,16 @@
+# Configuracao parametrizada do AWS SAM CLI (Zero-Leak: sem Account IDs nem buckets fixos)
+# Uso para recriar o laboratorio em uma conta AWS:
+#   sam build --template-file infra/template.yaml
+#   sam deploy --config-file infra/samconfig.toml --guided
+
+version = 0.1
+
+[default.global.parameters]
+stack_name = "eletrolar-pos-venda-case3"
+region = "us-west-2"
+
+[default.deploy.parameters]
+confirm_changeset = true
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "Environment=lab TableName=PV-AssistenciasGarantia LogRetentionInDays=14 EnablePointInTimeRecovery=false"

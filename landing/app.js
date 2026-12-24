@@ -407,20 +407,111 @@
 
   btnCloseModal?.addEventListener('click', () => {
     if (chatModal) chatModal.hidden = true;
+    const connectIframe = document.querySelector('iframe[id^="amazon-connect"], [id^="amazon-connect-chat-widget"]');
+    if (!connectIframe && floatingChatBtn) floatingChatBtn.hidden = false;
   });
 
-  function adicionarBolha(texto, autor) {
-    if (!chatMessages) return;
+  // 4. Modo Simulação: a Lambda de produção roda em uma Vercel Function (/api/chat) alimentada por
+  //    eventos Lex V2 simulados. Se a API estiver indisponível, cai para respostas estáticas offline.
+  const API_SIMULADOR = '/api/chat';
+  const TIMEOUT_API_MS = 8000;
+  const ORDEM_ATRIBUTOS = [
+    'pv_jornada', 'pv_protocolo', 'pv_transbordo', 'pv_motivo_transbordo', 'pv_fila_destino',
+    'pv_resumo', 'pv_modelo', 'pv_numero_serie', 'pv_nota_fiscal', 'pv_status_garantia',
+    'pv_elegibilidade_troca', 'pv_assistencia_nome', 'pv_cep_cidade', 'pv_risco_seguranca'
+  ];
+  let estadoConversa = null;
+  let requisicaoEmAndamento = false;
+
+  const simStatusEl = document.getElementById('sim-status');
+  const agentPanelEl = document.getElementById('agent-panel');
+  const agentAttrsEl = document.getElementById('agent-attrs');
+  const agentBadgeEl = document.getElementById('agent-panel-badge');
+  const lexDebugEl = document.getElementById('lex-debug-pre');
+  const btnNovaConversa = document.getElementById('btn-nova-conversa');
+  const btnEnviar = chatForm?.querySelector('button[type="submit"]');
+
+  function adicionarBolha(texto, autor, comoHtml = false) {
+    if (!chatMessages) return null;
     const div = document.createElement('div');
-    div.className = `chat-bubble ${autor}`;
-    if (autor === 'user') {
-      div.textContent = texto;
-    } else {
+    div.className = `chat-msg ${autor}`;
+    // Respostas da API são sempre renderizadas como texto (sem innerHTML) para evitar XSS.
+    if (comoHtml) {
       div.innerHTML = texto;
+    } else {
+      div.textContent = texto;
     }
     chatMessages.appendChild(div);
     chatMessages.scrollTop = chatMessages.scrollHeight;
+    return div;
   }
+
+  function definirStatusSimulacao(texto, offline) {
+    if (!simStatusEl) return;
+    simStatusEl.textContent = texto;
+    simStatusEl.classList.toggle('is-offline', Boolean(offline));
+  }
+
+  function renderizarPainelAgente(atributos, transbordo, debug) {
+    if (!agentAttrsEl) return;
+    agentAttrsEl.innerHTML = '';
+    const chaves = Object.keys(atributos || {}).filter((k) => k.startsWith('pv_'));
+    chaves.sort((a, b) => {
+      const ia = ORDEM_ATRIBUTOS.indexOf(a);
+      const ib = ORDEM_ATRIBUTOS.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    });
+    chaves.forEach((k) => {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = String(atributos[k]);
+      agentAttrsEl.append(dt, dd);
+    });
+    if (agentBadgeEl) {
+      agentBadgeEl.textContent = transbordo ? 'Transferido → Fila N1' : 'Autoatendimento';
+      agentBadgeEl.classList.toggle('is-transfer', Boolean(transbordo));
+    }
+    if (transbordo && agentPanelEl) agentPanelEl.open = true;
+    if (lexDebugEl && debug) {
+      lexDebugEl.textContent = JSON.stringify(
+        { intent_nlu: debug.intent_nlu, latencia_lambda_ms: debug.latencia_lambda_ms, lex_event: debug.lex_event, lex_response: debug.lex_response },
+        null,
+        2
+      );
+    }
+  }
+
+  async function enviarParaSimulador(msg) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_API_MS);
+    try {
+      const resp = await fetch(API_SIMULADOR, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texto: msg, estado: estadoConversa }),
+        signal: controller.signal
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function novaConversa() {
+    estadoConversa = null;
+    if (chatMessages) {
+      const saudacao = chatMessages.firstElementChild;
+      chatMessages.innerHTML = '';
+      if (saudacao) chatMessages.appendChild(saudacao);
+    }
+    renderizarPainelAgente({}, false, null);
+    if (lexDebugEl) lexDebugEl.textContent = 'Envie uma mensagem para ver o evento e a resposta Lex V2.';
+    if (agentPanelEl) agentPanelEl.open = false;
+  }
+
+  btnNovaConversa?.addEventListener('click', novaConversa);
 
   function responderPosVendaLocal(entrada) {
     const txt = entrada.toLowerCase();
@@ -517,12 +608,29 @@
     );
   }
 
-  function processarMensagemPreview(msg) {
-    if (!msg.trim()) return;
+  async function processarMensagemPreview(msg) {
+    if (!msg.trim() || requisicaoEmAndamento) return;
     adicionarBolha(msg, 'user');
-    setTimeout(() => {
-      adicionarBolha(responderPosVendaLocal(msg), 'bot');
-    }, 280);
+    requisicaoEmAndamento = true;
+    if (btnEnviar) btnEnviar.disabled = true;
+    const digitando = adicionarBolha('Assistente digitando…', 'bot typing');
+
+    try {
+      const dados = await enviarParaSimulador(msg);
+      digitando?.remove();
+      estadoConversa = dados.estado || null;
+      (dados.mensagens || []).forEach((m) => adicionarBolha(m.texto, m.autor === 'sistema' ? 'system' : 'bot'));
+      renderizarPainelAgente(dados.atributos, dados.transbordo, dados.debug);
+      definirStatusSimulacao('Simulação ativa • Lambda real em Vercel Function • AWS desprovisionada', false);
+    } catch (err) {
+      // Fallback offline (ex.: arquivo aberto sem servidor): respostas estáticas pré-definidas e seguras.
+      digitando?.remove();
+      adicionarBolha(responderPosVendaLocal(msg), 'bot', true);
+      definirStatusSimulacao('Modo offline • respostas estáticas no navegador (API do simulador indisponível)', true);
+    } finally {
+      requisicaoEmAndamento = false;
+      if (btnEnviar) btnEnviar.disabled = false;
+    }
   }
 
   chatForm?.addEventListener('submit', (e) => {

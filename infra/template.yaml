@@ -1,0 +1,259 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  EletroLar Pos-Venda (Case 3) — Backend Serverless (AWS Lambda Python 3.12 arm64,
+  DynamoDB Single-Table, S3 Knowledge Base para Amazon Q in Connect e Observabilidade CloudWatch).
+  Recursos do Amazon Connect/Lex V2 sao provisionados sobre esta base via scripts/provisionar_lex_v2.py
+  e connect-flows/*.json.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: lab
+    AllowedValues:
+      - lab
+      - dev
+      - prod
+    Description: Ambiente de deploy utilizado em tags, nomes de log group e politica de retencao.
+
+  TableName:
+    Type: String
+    Default: PV-AssistenciasGarantia
+    Description: Nome da tabela Single-Table no Amazon DynamoDB.
+
+  LogRetentionInDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [7, 14, 30, 90]
+    Description: Retencao dos logs no CloudWatch (evita acumulo indefinido de custo).
+
+  EnablePointInTimeRecovery:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Habilita PITR no DynamoDB. Default false para custo zero em laboratorio;
+      recomenda-se true em producao para RPO continuo.
+
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Concorrencia reservada opcional para a Lambda (0 = usa pool nao reservado da conta,
+      evitando erro de cota minima em contas AWS Free Tier novas).
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+  UsePITR: !Equals [!Ref EnablePointInTimeRecovery, "true"]
+  HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    MemorySize: 256
+    Timeout: 10
+    Tracing: Active
+    Tags:
+      Project: eletrolar-pos-venda-case3
+      Environment: !Ref Environment
+      ManagedBy: aws-sam
+
+Resources:
+  # ----------------------------------------------------------------------------
+  # 1. Amazon DynamoDB — Single-Table Design (On-Demand / Scale-to-Zero)
+  #    pk: ASSISTENCIA | NF#<codigo> | CASO#<protocolo>
+  #    sk: CEP#<ini>#<fim>#<id> | PRODUTO#<serie> | NF#<codigo>
+  # ----------------------------------------------------------------------------
+  AssistenciasGarantiaTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [UsePITR, true, false]
+      Tags:
+        - Key: Project
+          Value: eletrolar-pos-venda-case3
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: DataClassification
+          Value: synthetic-portfolio
+
+  # ----------------------------------------------------------------------------
+  # 2. Amazon S3 — Bucket privado da Knowledge Base (Amazon Q in Connect)
+  # ----------------------------------------------------------------------------
+  KnowledgeBaseBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      BucketName: !Sub "pv-kb-${AWS::AccountId}-${AWS::Region}-${Environment}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldVersionsFinOps
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      Tags:
+        - Key: Project
+          Value: eletrolar-pos-venda-case3
+        - Key: Environment
+          Value: !Ref Environment
+
+  KnowledgeBaseBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref KnowledgeBaseBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnforceTLSOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt KnowledgeBaseBucket.Arn
+              - !Sub "${KnowledgeBaseBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ----------------------------------------------------------------------------
+  # 3. CloudWatch Log Group com retencao explicita (FinOps)
+  # ----------------------------------------------------------------------------
+  FulfillmentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/PV-PosVendaFulfillment-${Environment}"
+      RetentionInDays: !Ref LogRetentionInDays
+
+  # ----------------------------------------------------------------------------
+  # 4. AWS Lambda — Fulfillment do Amazon Lex V2 (Least-Privilege IAM)
+  #    Sem permissao de Scan ou DeleteItem; escopo restrito a tabela criada.
+  # ----------------------------------------------------------------------------
+  PosVendaFulfillmentFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: FulfillmentLogGroup
+    Properties:
+      FunctionName: !Sub "PV-PosVendaFulfillment-${Environment}"
+      Description: Fulfillment omnichannel (Chat/Voz) do bot PV-EletroLar-Bot no Amazon Lex V2.
+      # Em modo AWS (USE_DYNAMODB=true) a fonte primaria e o DynamoDB; para gerar
+      # um artefato ZIP standalone com o JSON de fallback embarcado, use scripts/empacotar_lambda.py.
+      CodeUri: ../lambda/pos_venda_fulfillment/
+      Handler: handler.lambda_handler
+      ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ReservedConcurrency, !Ref "AWS::NoValue"]
+      LoggingConfig:
+        LogFormat: Text
+        LogGroup: !Ref FulfillmentLogGroup
+      Environment:
+        Variables:
+          USE_DYNAMODB: "true"
+          DYNAMODB_TABLE: !Ref AssistenciasGarantiaTable
+          LOG_LEVEL: !If [IsProd, INFO, DEBUG]
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: DynamoDBLeastPrivilegePosVenda
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:PutItem
+              Resource: !GetAtt AssistenciasGarantiaTable.Arn
+
+  # ----------------------------------------------------------------------------
+  # 5. Resource Policy da Lambda — Protecao contra Confused Deputy (SourceAccount + SourceArn)
+  # ----------------------------------------------------------------------------
+  LexInvokeLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PosVendaFulfillmentFunction
+      Action: lambda:InvokeFunction
+      Principal: lexv2.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub "arn:${AWS::Partition}:lex:${AWS::Region}:${AWS::AccountId}:bot-alias/*"
+
+  # ----------------------------------------------------------------------------
+  # 6. Observabilidade — Alarmes CloudWatch (Erros e Latencia p95)
+  # ----------------------------------------------------------------------------
+  FulfillmentErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "PV-PosVendaFulfillment-${Environment}-Errors"
+      AlarmDescription: Alerta imediato em qualquer excecao nao tratada na Lambda de fulfillment.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PosVendaFulfillmentFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  FulfillmentDurationP95Alarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "PV-PosVendaFulfillment-${Environment}-DurationP95"
+      AlarmDescription: Alerta quando a latencia p95 excede 3s (orcamento de resposta para voz no Lex V2).
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PosVendaFulfillmentFunction
+      ExtendedStatistic: p95
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 3000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  DynamoDBTableName:
+    Description: Nome da tabela DynamoDB Single-Table provisionada.
+    Value: !Ref AssistenciasGarantiaTable
+
+  DynamoDBTableArn:
+    Description: ARN da tabela DynamoDB Single-Table.
+    Value: !GetAtt AssistenciasGarantiaTable.Arn
+
+  KnowledgeBaseBucketName:
+    Description: Bucket S3 privado para upload dos artigos em knowledge-base/*.md.
+    Value: !Ref KnowledgeBaseBucket
+
+  FulfillmentFunctionArn:
+    Description: ARN da Lambda para associacao ao Alias do Amazon Lex V2.
+    Value: !GetAtt PosVendaFulfillmentFunction.Arn
+
+  FulfillmentLogGroupName:
+    Description: Log Group CloudWatch para consultas no CloudWatch Logs Insights.
+    Value: !Ref FulfillmentLogGroup

@@ -4,6 +4,13 @@
   "buildCommand": "node scripts/injetar_widget.js || python3 scripts/injetar_widget.py",
   "outputDirectory": "landing",
   "cleanUrls": true,
+  "functions": {
+    "api/chat.py": {
+      "includeFiles": "{lambda/pos_venda_fulfillment/**,simulador/**,data/pos_venda_varejo.json}",
+      "excludeFiles": "{docs/**,tests/**,connect-flows/**,knowledge-base/**,landing/assets/**}",
+      "maxDuration": 15
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

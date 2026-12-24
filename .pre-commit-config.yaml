@@ -1,0 +1,28 @@
+repos:
+  - repo: local
+    hooks:
+      - id: zero-leak-staged
+        name: Zero-Leak Secret Scanner (staged)
+        entry: python scripts/verificar_segredos.py --staged
+        language: system
+        pass_filenames: false
+      - id: validar-dataset
+        name: Validar dataset pos_venda_varejo.json
+        entry: python scripts/validar_dataset.py
+        language: system
+        pass_filenames: false
+      - id: validar-flows
+        name: Validar Contact Flows (2019-10-30)
+        entry: python scripts/validar_flows.py
+        language: system
+        pass_filenames: false
+      - id: validar-iac
+        name: Validar AWS SAM template (infra/template.yaml)
+        entry: python scripts/validar_iac.py
+        language: system
+        pass_filenames: false
+      - id: ruff-check
+        name: Ruff Lint
+        entry: python -m ruff check .
+        language: system
+        pass_filenames: false

@@ -10,12 +10,13 @@ Atende aos Cenários 1 e 3 do PDF do Case 3:
 from __future__ import annotations
 
 import hashlib
-import os
+import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from assistencia import buscar_assistencia_mais_proxima, carregar_dataset_local, normalizar_categoria
+from infra_aws import log_evento, resolver_tabela
 
 
 def gerar_protocolo_deterministico(
@@ -29,7 +30,7 @@ def gerar_protocolo_deterministico(
     elif data_iso and re.match(r"^\d{4}-\d{2}-\d{2}", data_iso):
         bloco_data = data_iso[:10].replace("-", "")
     else:
-        bloco_data = datetime.now(timezone.utc).strftime("%Y%m%d")
+        bloco_data = datetime.now(UTC).strftime("%Y%m%d")
 
     semente = f"{tipo.strip().upper()}::{referencia.strip().upper()}::{bloco_data}"
     digest = hashlib.sha256(semente.encode("utf-8")).hexdigest()
@@ -76,63 +77,59 @@ def consultar_nota_fiscal(
         return None
     serie_norm = normalizar_numero_serie(numero_serie) if numero_serie else None
 
-    usar_dynamo = os.environ.get("USE_DYNAMODB", "false").lower() == "true"
-    if tabela_dynamodb is not None or usar_dynamo:
+    tabela = resolver_tabela(tabela_dynamodb)
+    if tabela is not None:
         try:
-            if tabela_dynamodb is None:
-                import boto3
-
-                nome_tabela = os.environ.get("DYNAMODB_TABLE", "PV-AssistenciasGarantia")
-                regiao = os.environ.get("AWS_REGION", "us-west-2")
-                tabela_dynamodb = boto3.resource("dynamodb", region_name=regiao).Table(nome_tabela)
-
             from boto3.dynamodb.conditions import Key
 
             pk_val = f"NF#{nf_norm}"
             if serie_norm:
-                resp = tabela_dynamodb.get_item(
-                    Key={"pk": pk_val, "sk": f"PRODUTO#{serie_norm}"}
-                )
+                resp = tabela.get_item(Key={"pk": pk_val, "sk": f"PRODUTO#{serie_norm}"})
                 if "Item" in resp:
                     return dict(resp["Item"])
-            resp_q = tabela_dynamodb.query(KeyConditionExpression=Key("pk").eq(pk_val))
+            resp_q = tabela.query(KeyConditionExpression=Key("pk").eq(pk_val))
             itens = resp_q.get("Items", [])
             if itens:
                 return dict(itens[0])
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - degradação graciosa intencional
+            log_evento(
+                "dynamodb_fallback_json",
+                nivel=logging.WARNING,
+                operacao="consultar_nota_fiscal",
+                erro=type(exc).__name__,
+            )
 
     dados = carregar_dataset_local()
+    candidato_nf: dict[str, Any] | None = None
     for item in dados.get("notas_fiscais", []):
         if item.get("nota_fiscal", "").upper() == nf_norm:
-            if serie_norm and item.get("numero_serie", "").upper() != serie_norm:
-                # Continua procurando caso a NF tenha múltiplos itens, ou retorna o item da NF
-                pass
-            return dict(item)
-    return None
+            if serie_norm and item.get("numero_serie", "").upper() == serie_norm:
+                return dict(item)
+            if candidato_nf is None:
+                candidato_nf = dict(item)
+    return candidato_nf
 
 
 def _registrar_caso_dynamodb(caso: dict[str, Any], tabela_dynamodb: Any | None = None) -> bool:
     """Persiste o caso gerado na tabela `PV-AssistenciasGarantia` quando o DynamoDB está ativo."""
-    usar_dynamo = os.environ.get("USE_DYNAMODB", "false").lower() == "true"
-    if tabela_dynamodb is None and not usar_dynamo:
+    tabela = resolver_tabela(tabela_dynamodb)
+    if tabela is None:
         return False
     try:
-        if tabela_dynamodb is None:
-            import boto3
-
-            nome_tabela = os.environ.get("DYNAMODB_TABLE", "PV-AssistenciasGarantia")
-            regiao = os.environ.get("AWS_REGION", "us-west-2")
-            tabela_dynamodb = boto3.resource("dynamodb", region_name=regiao).Table(nome_tabela)
-
         item_db = {
             "pk": f"CASO#{caso['protocolo']}",
             "sk": f"NF#{caso['nota_fiscal']}",
             **caso,
         }
-        tabela_dynamodb.put_item(Item=item_db)
+        tabela.put_item(Item=item_db)
         return True
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - não bloqueia o atendimento se a escrita falhar
+        log_evento(
+            "dynamodb_put_caso_falhou",
+            nivel=logging.ERROR,
+            tipo_solicitacao=caso.get("tipo_solicitacao"),
+            erro=type(exc).__name__,
+        )
         return False
 
 
@@ -209,7 +206,7 @@ def processar_acionamento_garantia(
         "categoria_produto": categoria_oficial,
         "descricao_defeito": descricao_defeito.strip(),
         "status_caso": "ABERTO_AUTOMATICO" if unidade_ast else "ENCAMINHADO_LOGISTICA_N1",
-        "criado_em_iso": datetime.now(timezone.utc).isoformat(),
+        "criado_em_iso": datetime.now(UTC).isoformat(),
     }
     _registrar_caso_dynamodb(caso, tabela_dynamodb=tabela_dynamodb)
 
@@ -278,7 +275,7 @@ def processar_troca_devolucao(
         "categoria_produto": categoria_oficial,
         "motivo_solicitacao": motivo_solicitacao.strip(),
         "status_caso": "APROVADO_COLETA_REVERSA" if elegivel else "ENCAMINHADO_ANALISE_N1",
-        "criado_em_iso": datetime.now(timezone.utc).isoformat(),
+        "criado_em_iso": datetime.now(UTC).isoformat(),
     }
     _registrar_caso_dynamodb(caso, tabela_dynamodb=tabela_dynamodb)
 

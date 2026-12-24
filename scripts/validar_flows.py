@@ -42,6 +42,21 @@ def validar_flows(pasta: Path = PASTA_FLOWS) -> tuple[bool, list[str]]:
         if start_action not in ids_acoes:
             erros.append(f"{nome_arq}: StartAction '{start_action}' não existe em Actions.")
 
+        # Integridade referencial: todo NextAction em Transitions deve apontar para uma ação válida
+        for acao in acoes:
+            orig = acao.get("Identifier", "<sem-id>")
+            trans = acao.get("Transitions") or {}
+            destinos: list[str] = []
+            if trans.get("NextAction"):
+                destinos.append(str(trans["NextAction"]))
+            for grupo in ("Conditions", "Errors"):
+                for item in trans.get(grupo) or []:
+                    if item.get("NextAction"):
+                        destinos.append(str(item["NextAction"]))
+            for dest in destinos:
+                if dest not in ids_acoes:
+                    erros.append(f"{nome_arq}: Ação '{orig}' referencia NextAction inexistente '{dest}'.")
+
         tipos = [a.get("Type") for a in acoes]
         if "UpdateFlowLoggingBehavior" not in tipos:
             erros.append(f"{nome_arq}: Bloco UpdateFlowLoggingBehavior ausente.")

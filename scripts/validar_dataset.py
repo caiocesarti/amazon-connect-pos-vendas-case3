@@ -28,7 +28,7 @@ def validar_dataset(caminho: Path = ARQUIVO_PADRAO) -> tuple[bool, list[str]]:
         return False, [f"JSON inválido em {caminho.name}: {exc}"]
 
     meta = dados.get("metadata") or {}
-    if meta.get("tabela_dynamodb") not in {"PV-AssistenciasGarantia", "PV-AssistenciasGarantia"}:
+    if meta.get("tabela_dynamodb") != "PV-AssistenciasGarantia":
         erros.append("metadata.tabela_dynamodb deve ser 'PV-AssistenciasGarantia'.")
 
     assistencias = dados.get("assistencias_tecnicas") or []

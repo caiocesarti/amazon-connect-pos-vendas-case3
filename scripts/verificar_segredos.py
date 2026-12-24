@@ -73,24 +73,11 @@ _RE_PLACEHOLDER = re.compile(
     )$""",
     re.VERBOSE | re.IGNORECASE,
 )
-_RE_IDENTIFICADOR = re.compile(r"^[A-Za-z_]+$")
-_RE_SLUG = re.compile(r"^[a-z0-9]+(?:[-_.][a-z0-9]+)+$")
-_SIMBOLOS = set("/+=!@#$%^&*")
 
 
 def eh_placeholder(valor: str) -> bool:
     v = valor.strip().strip("'\"")
     return v == "" or bool(_RE_PLACEHOLDER.match(v))
-
-
-def parece_segredo(valor: str) -> bool:
-    v = valor.strip()
-    if eh_placeholder(v) or _RE_IDENTIFICADOR.match(v) or _RE_SLUG.match(v):
-        return False
-    tem_digito = any(c.isdigit() for c in v)
-    tem_letra = any(c.isalpha() for c in v)
-    tem_simbolo = any(c in _SIMBOLOS for c in v)
-    return (tem_digito and tem_letra) or (tem_simbolo and len(v) >= 16)
 
 
 def mascarar(valor: str) -> str:
@@ -213,6 +200,14 @@ REGRAS: tuple[Regra, ...] = (
         "ALTO",
         "snippetId real do widget do Amazon Connect (use <WIDGET_SNIPPET_ID>)",
         re.compile(r"[\"']snippetId[\"']\s*,\s*[\"']([^\"']+)[\"']"),
+        1,
+        _nao_placeholder,
+    ),
+    Regra(
+        "CONNECT_INSTANCE_URL",
+        "ALTO",
+        "URL real de instância Amazon Connect (use <INSTANCE_ALIAS>.my.connect.aws)",
+        re.compile(r"https://([a-z0-9][a-z0-9\-]{2,62})\.my\.connect\.aws", re.IGNORECASE),
         1,
         _nao_placeholder,
     ),
@@ -373,6 +368,13 @@ def itens_repositorio(raiz: Path) -> Iterator[tuple[str, Callable[[], bytes]]]:
             yield nome, _leitor_disco(caminho)
 
 
+def itens_staged(raiz: Path) -> Iterator[tuple[str, Callable[[], bytes]]]:
+    """Audita exatamente o conteúdo staged (index do git), ideal para pre-commit hooks."""
+    nomes = _dividir_z(_git(raiz, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"))
+    for nome in sorted(set(nomes)):
+        yield nome, (lambda n=nome: _git(raiz, "show", f":{n}"))  # type: ignore[misc]
+
+
 def itens_caminhos(caminhos: Iterable[str], raiz: Path = RAIZ_PADRAO) -> Iterator[tuple[str, Callable[[], bytes]]]:
     for bruto in caminhos:
         base = Path(bruto)
@@ -425,7 +427,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.caminhos:
+        if args.staged:
+            if not eh_repositorio_git(args.raiz):
+                print("[ZERO-LEAK] ERRO: --staged exige um repositório git.", file=sys.stderr)
+                return 2
+            itens = itens_staged(args.raiz)
+        elif args.caminhos:
             itens = itens_caminhos(args.caminhos, raiz=args.raiz)
         elif eh_repositorio_git(args.raiz):
             itens = itens_repositorio(args.raiz)

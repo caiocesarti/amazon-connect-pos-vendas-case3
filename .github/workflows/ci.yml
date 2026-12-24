@@ -1,4 +1,4 @@
-name: CI — Zero-Leak, Dataset, Flows & Pytest
+name: CI — DevSecOps, IaC, Quality & Tests
 
 on:
   push:
@@ -6,9 +6,16 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  quality-and-tests:
-    name: DevSecOps Audit & Unit Tests (Python 3.12)
+  quality-security-and-tests:
+    name: Zero-Leak, IaC, Lint, Typecheck & Pytest (Python 3.12)
     runs-on: ubuntu-latest
 
     steps:
@@ -22,7 +29,12 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements-dev.txt"
 
-      - name: Install dependencies
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dev dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
@@ -30,11 +42,31 @@ jobs:
       - name: Run Zero-Leak Secret Scanner
         run: python scripts/verificar_segredos.py
 
-      - name: Validate Simulated Dataset & Schema
-        run: python scripts/validar_dataset.py
+      - name: Validate Dataset, Contact Flows & AWS SAM IaC
+        run: |
+          python scripts/validar_dataset.py
+          python scripts/validar_flows.py
+          python scripts/validar_iac.py
 
-      - name: Validate Contact Flows (2019-10-30)
-        run: python scripts/validar_flows.py
+      - name: Lint Python (Ruff) & Static Typing (Mypy)
+        run: |
+          python -m ruff check .
+          python -m mypy lambda/pos_venda_fulfillment simulador api --ignore-missing-imports
 
-      - name: Run Pytest Suite with Coverage
-        run: python -m pytest --cov=lambda/pos_venda_fulfillment --cov-report=term-missing
+      - name: Syntax Check JavaScript (Landing & FinOps Injector)
+        run: |
+          node --check landing/app.js
+          node --check scripts/injetar_widget.js
+
+      - name: Run Pytest Suite with Coverage Gate (>= 90%)
+        run: >-
+          python -m pytest
+          --cov=lambda/pos_venda_fulfillment
+          --cov=simulador
+          --cov-report=term-missing
+          --cov-fail-under=90
+
+      - name: Verify Lambda Deployment Package & DynamoDB Seed Dry-Run
+        run: |
+          python scripts/empacotar_lambda.py
+          python scripts/seed_dynamodb.py --dry-run
